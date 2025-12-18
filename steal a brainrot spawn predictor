@@ -1,0 +1,86 @@
+-- ServerScriptService/SpecialSpawnTracker.lua
+-- Monitors instances/spawn points tagged with CollectionService tags and notifies clients via ReplicatedStorage.SpecialSpawnNotification
+-- SAFE: Only runs inside your game server. Does not join or interact with external/private servers.
+
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local REMOTE_NAME = "SpecialSpawnNotification"
+local remote = ReplicatedStorage:FindFirstChild(REMOTE_NAME)
+if not remote then
+    warn(("RemoteEvent %s not found in ReplicatedStorage. Create a RemoteEvent named %s first."):format(REMOTE_NAME, REMOTE_NAME))
+    return
+end
+
+-- Configuration: define tags to watch and optional filters
+local CONFIG = {
+    {
+        tag = "SecretSpawn",
+        label = "Secret >10M/s",
+        -- If your spawned items include a NumberValue named "ValueRate" in units (e.g. per second),
+        -- the script will only notify if ValueRate >= minValueRate.
+        minValueRate = 10_000_000,
+    },
+    {
+        tag = "OGBrainrot",
+        label = "OG Brainrot",
+        -- no minValueRate = notify for any spawn with this tag
+    },
+}
+
+local function bindSpawnPoint(spawnPoint, cfg)
+    if not spawnPoint then return end
+
+    local function handleChild(child)
+        -- only consider actual spawn items (you can refine this to suit your game)
+        -- check for optional NumberValue "ValueRate"
+        local valObj = child:FindFirstChild("ValueRate")
+        if valObj and typeof(valObj.Value) == "number" then
+            if cfg.minValueRate and valObj.Value < cfg.minValueRate then
+                return -- ignore: not large enough
+            end
+        end
+
+        -- Build info to send to clients
+        local info = {
+            label = cfg.label,
+            itemName = child.Name,
+            spawnTimeUtc = os.time(), -- server timestamp
+            -- position if a BasePart
+            position = (child:IsA("BasePart") and child.Position) or (child.PrimaryPart and child.PrimaryPart.Position) or nil,
+        }
+
+        -- Fire to all clients (you can replace with FireClient for targeted players)
+        remote:FireAllClients(info)
+    end
+
+    -- Connect current children (in case something already spawned)
+    for _, child in ipairs(spawnPoint:GetChildren()) do
+        -- small debounce: only notify if the child is tagged or matches expected pattern
+        handleChild(child)
+    end
+    -- Connect future children
+    spawnPoint.ChildAdded:Connect(function(child)
+        -- slight delay to allow attributes/values to be created by spawn logic
+        task.wait(0.05)
+        pcall(handleChild, child)
+    end)
+end
+
+-- Set up existing tagged instances
+for _, cfg in ipairs(CONFIG) do
+    for _, inst in ipairs(CollectionService:GetTagged(cfg.tag)) do
+        bindSpawnPoint(inst, cfg)
+    end
+
+    -- When new spawn points are added and tagged later
+    CollectionService:GetInstanceAddedSignal(cfg.tag):Connect(function(inst)
+        bindSpawnPoint(inst, cfg)
+    end)
+end
+
+print("SpecialSpawnTracker initialized. Watching tags:", table.concat((function()
+    local t = {}
+    for _,c in ipairs(CONFIG) do table.insert(t, c.tag) end
+    return t
+end)(), ", "))
